@@ -30,7 +30,7 @@ export class CreateMonitorDto {
   @ArrayMinSize(1, {
     message: 'Ajoutez au moins un mot dans « Ce que je cherche ».',
   })
-  @ArrayMaxSize(10)
+  @ArrayMaxSize(20)
   @MaxLength(100, { each: true })
   keywords!: string[];
 
@@ -39,27 +39,27 @@ export class CreateMonitorDto {
   @ArrayMinSize(1, {
     message: 'Ajoutez au moins un mot dans « Caractéristiques ».',
   })
-  @ArrayMaxSize(10)
+  @ArrayMaxSize(20)
   @MaxLength(100, { each: true })
   characteristics!: string[];
 
   @IsOptional()
   @IsInt()
   @Min(1)
-  @Max(10)
+  @Max(20)
   characteristicsMin?: number;
 
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
-  @ArrayMaxSize(10)
+  @ArrayMaxSize(20)
   @MaxLength(100, { each: true })
   locations?: string[];
 
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
-  @ArrayMaxSize(50)
+  @ArrayMaxSize(20)
   @MaxLength(100, { each: true })
   negativeKeywords?: string[];
 
@@ -115,7 +115,7 @@ export class UpdateMonitorDto {
   @ArrayMinSize(1, {
     message: 'Ajoutez au moins un mot dans « Ce que je cherche ».',
   })
-  @ArrayMaxSize(10)
+  @ArrayMaxSize(20)
   @MaxLength(100, { each: true })
   keywords?: string[];
 
@@ -125,27 +125,27 @@ export class UpdateMonitorDto {
   @ArrayMinSize(1, {
     message: 'Ajoutez au moins un mot dans « Caractéristiques ».',
   })
-  @ArrayMaxSize(10)
+  @ArrayMaxSize(20)
   @MaxLength(100, { each: true })
   characteristics?: string[];
 
   @IsOptional()
   @IsInt()
   @Min(1)
-  @Max(10)
+  @Max(20)
   characteristicsMin?: number;
 
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
-  @ArrayMaxSize(10)
+  @ArrayMaxSize(20)
   @MaxLength(100, { each: true })
   locations?: string[];
 
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
-  @ArrayMaxSize(50)
+  @ArrayMaxSize(20)
   @MaxLength(100, { each: true })
   negativeKeywords?: string[];
 
