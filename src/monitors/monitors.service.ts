@@ -391,13 +391,16 @@ export class MonitorsService {
       });
     }
 
-    if (criteriaChanged) {
-      // Les anciennes alertes ne correspondent peut-être plus : on repart de
-      // zéro pour cette surveillance, puis on réanalyse les publications
-      // stockées avec les nouveaux critères.
-      await this.prisma.matchedPost.deleteMany({ where: { userMonitorId: id } });
-    }
     if (criteriaChanged || retiredSourceId) {
+      // Critères ou source modifiés : on repart de zéro pour cette
+      // surveillance, puis on réanalyse les publications stockées de la
+      // source actuelle.
+      await this.prisma.$transaction(async (tx) => {
+        await tx.matchedPost.deleteMany({ where: { userMonitorId: id } });
+        if (retiredSourceId) {
+          await tx.postAnalysis.deleteMany({ where: { userMonitorId: id } });
+        }
+      });
       this.analyzer.scheduleBackfill(id);
     }
 
