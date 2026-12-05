@@ -13,12 +13,17 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ScrapeQueueService } from '../queue/scraping-queue.service';
 import { CreateMonitorDto, UpdateMonitorDto } from './dto/monitors.dto';
 import { MONITOR_LIMITS } from '../user/user.service';
+import {
+  effectiveSubscriptionStatus,
+  isSubscriptionLapsed,
+  subscriptionEndsAt,
+} from '../common/subscription';
 
 const LIMIT_MESSAGES: Record<string, string> = {
   TRIAL: 'Plan d’essai : vous pouvez suivre 1 source maximum, abonnez-vous.',
-  ACTIVE: 'Plan actif : vous pouvez suivre 5 sources maximum.',
-  EXPIRED: 'Abonnement expiré : vous pouvez suivre 1 source maximum, renouvelez votre abonnement.',
-  CANCELLED: 'Abonnement résilié : vous pouvez suivre 1 source maximum.',
+  ACTIVE: 'Plan actif : le nombre de sources est illimité.',
+  EXPIRED: 'Abonnement expiré : réabonnez-vous pour ajouter des surveillances.',
+  CANCELLED: 'Abonnement résilié : réabonnez-vous pour ajouter des surveillances.',
 };
 
 @Injectable()
@@ -157,39 +162,24 @@ export class MonitorsService {
     return this.suggestSources(user, rawQuery, rawLimit, rawOffset);
   }
 
-  async create(user: User, dto: CreateMonitorDto) {
-    // L'admin n'est soumis à aucune limite d'abonnement.
-    if (user.role !== 'ADMIN') {
-      // Abonnement expiré à la volée : un ACTIVE dont la date de fin est
-      // passée bascule en EXPIRED avant de vérifier la limite.
-      if (
-        user.subscriptionStatus === 'ACTIVE' &&
-        user.subscriptionExpiresAt &&
-        user.subscriptionExpiresAt < new Date()
-      ) {
-        await this.prisma.user.update({
-          where: { id: user.id },
-          data: { subscriptionStatus: 'EXPIRED' },
-        });
-        user.subscriptionStatus = 'EXPIRED';
-        await this.keepOneActiveMonitor(user.id);
-      }
-
-      const limit = MONITOR_LIMITS[user.subscriptionStatus] ?? 1;
+  async create(user: User, dto: CreateMonitorDto, asAdmin = false) {
+    if (!asAdmin && user.role !== 'ADMIN') {
+      await this.refreshSubscription(user);
+      const status = effectiveSubscriptionStatus(user);
+      const limit = MONITOR_LIMITS[status] ?? 1;
       const count = await this.prisma.userMonitor.count({
         where: { userId: user.id },
       });
       if (count >= limit) {
         throw new ConflictException(
-          LIMIT_MESSAGES[user.subscriptionStatus] ??
-          'Limite de sources atteinte, abonnez-vous.',
+          LIMIT_MESSAGES[status] ?? 'Limite de sources atteinte, abonnez-vous.',
         );
       }
     }
 
     const url = this.normalizeUrl(dto.url);
     const type = dto.type ?? guessSourceType(url);
-    if (type === 'FEED' && user.role !== 'ADMIN') {
+    if (type === 'FEED' && user.role !== 'ADMIN' && !asAdmin) {
       throw new ForbiddenException(
         'Seul un administrateur peut surveiller le Fil.',
       );
@@ -262,106 +252,57 @@ export class MonitorsService {
     }
   }
 
-  /**
-   * Ne garde qu'un seul moniteur actif pour l'utilisateur (le plus ancien) ;
-   * les autres sont mis en pause (isActive: false), jamais supprimés.
-   */
-  private async keepOneActiveMonitor(userId: string) {
-    const monitors = await this.prisma.userMonitor.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, isActive: true },
+  private async refreshSubscription(user: User) {
+    if (user.role === 'ADMIN') return;
+    if (user.subscriptionStatus !== 'TRIAL' && user.subscriptionStatus !== 'ACTIVE') {
+      return;
+    }
+    if (!isSubscriptionLapsed(user)) return;
+
+    const expiresAt = subscriptionEndsAt(user) ?? new Date();
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { subscriptionStatus: 'EXPIRED', subscriptionExpiresAt: expiresAt },
     });
-    const active = monitors.filter((m) => m.isActive);
-    if (active.length <= 1) return;
-    const keepId = active[0].id;
+    user.subscriptionStatus = 'EXPIRED';
+    user.subscriptionExpiresAt = expiresAt;
+    await this.pauseAllMonitors(user.id);
+  }
+
+  private async pauseAllMonitors(userId: string) {
     await this.prisma.userMonitor.updateMany({
-      where: { userId, isActive: true, id: { not: keepId } },
+      where: { userId, isActive: true },
       data: { isActive: false },
     });
   }
 
-  /**
-   * Un utilisateur non-admin dont l'abonnement est expiré ou résilié ne peut
-   * pas (ré)activer ses surveillances en pause — sauf la surveillance
-   * conservée (la plus ancienne), qui reste gérable sans réabonnement.
-   */
   private guardReactivation(
     user: User,
-    monitor: { isActive: boolean },
+    status: string,
     requested?: boolean,
-    isKept = false,
   ) {
     if (user.role === 'ADMIN' || requested !== true) return;
-    if (isKept) return;
-    if (monitor.isActive === false) {
+    if (status === 'EXPIRED' || status === 'CANCELLED') {
       throw new ForbiddenException(
         'Cette surveillance est en lecture seule.',
       );
     }
   }
 
-  /**
-   * Surveillance la plus ancienne de l'utilisateur : c'est celle que la règle
-   * d'expiration/résiliation garde active. Un abonnement expiré ou résilié
-   * peut entièrement la gérer (modifier, mettre en pause, rallumer) ; toutes
-   * les autres surveillances restent en lecture seule — leur date de coupure
-   * News/Alertes ne bouge donc jamais.
-   */
-  private async keptMonitorId(userId: string): Promise<string | null> {
-    const oldest = await this.prisma.userMonitor.findFirst({
-      where: { userId },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true },
-    });
-    return oldest?.id ?? null;
-  }
-
-  private monitorLimit(user: User): number {
-    if (user.role === 'ADMIN') return Infinity;
-    let status = user.subscriptionStatus;
-    if (
-      status === 'ACTIVE' &&
-      user.subscriptionExpiresAt &&
-      user.subscriptionExpiresAt < new Date()
-    ) {
-      status = 'EXPIRED';
-    }
-    return MONITOR_LIMITS[status] ?? 1;
-  }
-
-  private async keptMonitorIds(userId: string, limit: number): Promise<Set<string>> {
-    if (!Number.isFinite(limit)) return new Set();
-    const rows = await this.prisma.userMonitor.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true },
-      take: limit,
-    });
-    return new Set(rows.map((r) => r.id));
-  }
-
-  private guardEditIfLapsed(user: User, isKept: boolean) {
+  private guardEditIfLapsed(user: User, status: string) {
     if (user.role === 'ADMIN') return;
-    if (isKept) return;
-    throw new ForbiddenException(
-      'Cette surveillance est en lecture seule.',
-    );
-  }
-
-  /**
-   * Période d'essai, abonnement expiré ou résilié : la suppression des
-   * surveillances est désactivée (l'utilisateur doit se réabonner).
-   */
-  private guardDeleteIfNotActive(user: User) {
-    if (user.role === 'ADMIN') return;
-    if (
-      user.subscriptionStatus === 'TRIAL' ||
-      user.subscriptionStatus === 'EXPIRED' ||
-      user.subscriptionStatus === 'CANCELLED'
-    ) {
+    if (status === 'EXPIRED' || status === 'CANCELLED') {
       throw new ForbiddenException(
-        'Période d’essai, abonnement expiré ou résilié : la suppression des surveillances est désactivée. Réabonnez-vous pour les gérer.',
+        'Cette surveillance est en lecture seule.',
+      );
+    }
+  }
+
+  private guardDeleteIfNotActive(user: User, status: string) {
+    if (user.role === 'ADMIN') return;
+    if (status === 'EXPIRED' || status === 'CANCELLED') {
+      throw new ForbiddenException(
+        'Abonnement expiré ou résilié : la suppression des surveillances est désactivée. Réabonnez-vous pour les gérer.',
       );
     }
   }
@@ -380,13 +321,14 @@ export class MonitorsService {
     return values.every((value, index) => value === current[index]);
   }
 
-  async update(user: User, id: string, dto: UpdateMonitorDto) {
+  async update(user: User, id: string, dto: UpdateMonitorDto, asAdmin = false) {
     const owned = await this.owned(user, id);
-    const isKept =
-      user.role === 'ADMIN' ||
-      (await this.keptMonitorIds(user.id, this.monitorLimit(user))).has(id);
-    this.guardReactivation(user, owned, dto.isActive, isKept);
-    this.guardEditIfLapsed(user, isKept);
+    if (!asAdmin) {
+      await this.refreshSubscription(user);
+      const status = effectiveSubscriptionStatus(user);
+      this.guardReactivation(user, status, dto.isActive);
+      this.guardEditIfLapsed(user, status);
+    }
     const nextMin = this.clampCharacteristicsMin(
       dto.characteristicsMin ?? owned.characteristicsMin,
       (dto.characteristics ?? owned.characteristics).length,
@@ -542,12 +484,13 @@ export class MonitorsService {
    * Réactivation immédiate d'une source en erreur : statut ACTIVE, compteur
    * d'erreurs à zéro, surveillance réactivée et scraping lancé tout de suite.
    */
-  async reactivate(user: User, id: string) {
+  async reactivate(user: User, id: string, asAdmin = false) {
     const monitor = await this.owned(user, id);
-    const isKept =
-      user.role === 'ADMIN' ||
-      (await this.keptMonitorIds(user.id, this.monitorLimit(user))).has(id);
-    this.guardReactivation(user, monitor, true, isKept);
+    if (!asAdmin) {
+      await this.refreshSubscription(user);
+      const status = effectiveSubscriptionStatus(user);
+      this.guardReactivation(user, status, true);
+    }
     const source = await this.prisma.source.findUnique({
       where: { id: monitor.sourceId },
     });
@@ -582,9 +525,15 @@ export class MonitorsService {
     };
   }
 
-  async remove(user: User, id: string) {
+  async remove(user: User, id: string, asAdmin = false) {
     const monitor = await this.owned(user, id);
-    this.guardDeleteIfNotActive(user);
+    if (!asAdmin) {
+      await this.refreshSubscription(user);
+      this.guardDeleteIfNotActive(
+        user,
+        effectiveSubscriptionStatus(user),
+      );
+    }
     await this.prisma.userMonitor.delete({ where: { id } });
 
     const remaining = await this.prisma.userMonitor.count({
@@ -602,7 +551,7 @@ export class MonitorsService {
   async adminCreateForUser(userId: string, dto: CreateMonitorDto) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('Utilisateur introuvable.');
-    return this.create(user, dto);
+    return this.create(user, dto, true);
   }
 
   async adminUpdateForUser(userId: string, id: string, dto: UpdateMonitorDto) {
@@ -611,7 +560,7 @@ export class MonitorsService {
     // Vérifier que le monitor appartient bien à cet utilisateur.
     const monitor = await this.prisma.userMonitor.findUnique({ where: { id } });
     if (!monitor || monitor.userId !== userId) throw new NotFoundException('Surveillance introuvable.');
-    return this.update(user, id, dto);
+    return this.update(user, id, dto, true);
   }
 
   async adminRemoveForUser(userId: string, id: string) {
@@ -619,7 +568,7 @@ export class MonitorsService {
     if (!user) throw new NotFoundException('Utilisateur introuvable.');
     const monitor = await this.prisma.userMonitor.findUnique({ where: { id } });
     if (!monitor || monitor.userId !== userId) throw new NotFoundException('Surveillance introuvable.');
-    return this.remove(user, id);
+    return this.remove(user, id, true);
   }
 
   async adminReactivateForUser(userId: string, id: string) {
@@ -627,7 +576,7 @@ export class MonitorsService {
     if (!user) throw new NotFoundException('Utilisateur introuvable.');
     const monitor = await this.prisma.userMonitor.findUnique({ where: { id } });
     if (!monitor || monitor.userId !== userId) throw new NotFoundException('Surveillance introuvable.');
-    return this.reactivate(user, id);
+    return this.reactivate(user, id, true);
   }
 
   /** Vue admin : chaque source avec le nombre d'utilisateurs et toutes les

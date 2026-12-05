@@ -67,6 +67,16 @@ export class UserController {
     return this.users.adminUpdateRole(id, dto.role);
   }
 
+  @Delete('admin/users/:id')
+  @Roles(Role.ADMIN)
+  @UseGuards(RolesGuard)
+  adminDeleteUser(
+    @ApiKeyUser() user: User,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.users.adminDeleteUser(id, user.id);
+  }
+
   @Get('admin/payment-phone')
   @Roles(Role.ADMIN)
   @UseGuards(RolesGuard)
