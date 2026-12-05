@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Source, UserMonitor } from '@prisma/client';
+import { Role, Source, SubscriptionStatus, UserMonitor } from '@prisma/client';
 import IORedis from 'ioredis';
 import { PrismaService } from '../prisma/prisma.service';
 import { ScrapedPost } from '../scraper/scraper.types';
 import { isPlausiblePrice, selectPrice } from '../common/price-parser';
+import { isSubscriptionLapsed } from '../common/subscription';
 import { AiAnalysis, AiService, looksLikePhone } from './ai.service';
 import { matchesKeywords } from './keyword-filter';
 
@@ -25,7 +26,15 @@ export interface AnalysisStats {
 
 }
 
-type MonitorForAnalysis = UserMonitor & { user: { aiEnabled: boolean } };
+type MonitorForAnalysis = UserMonitor & {
+  user: {
+    aiEnabled: boolean;
+    role: Role;
+    subscriptionStatus: SubscriptionStatus;
+    subscriptionExpiresAt: Date | null;
+    createdAt: Date;
+  };
+};
 
 const BACKFILL_BATCH_SIZE = 200;
 /** Valeur par défaut si POST_RETENTION_DAYS est absente/invalide. */
@@ -131,10 +140,22 @@ export class AnalyzerService implements OnModuleInit, OnModuleDestroy {
   }
 
   async analyzeSourcePosts(source: Source, posts: ScrapedPost[]): Promise<AnalysisStats> {
-    const monitors = await this.prisma.userMonitor.findMany({
-      where: { sourceId: source.id, isActive: true },
-      include: { user: { select: { aiEnabled: true } } },
-    });
+    const monitors = (
+      await this.prisma.userMonitor.findMany({
+        where: { sourceId: source.id, isActive: true },
+        include: {
+          user: {
+            select: {
+              aiEnabled: true,
+              role: true,
+              subscriptionStatus: true,
+              subscriptionExpiresAt: true,
+              createdAt: true,
+            },
+          },
+        },
+      })
+    ).filter((monitor) => !isSubscriptionLapsed(monitor.user));
 
     const stats: AnalysisStats = {
       total: posts.length,
@@ -365,9 +386,20 @@ export class AnalyzerService implements OnModuleInit, OnModuleDestroy {
   async backfillMonitor(monitorId: string, generation: number): Promise<void> {
     const monitor = await this.prisma.userMonitor.findUnique({
       where: { id: monitorId },
-      include: { user: { select: { aiEnabled: true } } },
+      include: {
+        user: {
+          select: {
+            aiEnabled: true,
+            role: true,
+            subscriptionStatus: true,
+            subscriptionExpiresAt: true,
+            createdAt: true,
+          },
+        },
+      },
     });
     if (!monitor || !monitor.isActive) return;
+    if (isSubscriptionLapsed(monitor.user)) return;
     if (this.backfillGeneration.get(monitorId) !== generation) return;
 
     const cutoff = new Date(Date.now() - this.backfillDays * 24 * 60 * 60 * 1000);

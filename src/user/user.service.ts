@@ -9,6 +9,12 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { SubscriptionStatus, User } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  effectiveSubscriptionStatus,
+  isSubscriptionLapsed,
+  subscriptionEndsAt,
+  type SubscriptionUser,
+} from '../common/subscription';
+import {
   AdminSubscriptionDto,
   PaymentPhoneDto,
   PushTokenDto,
@@ -18,9 +24,9 @@ import {
 /** Limite de surveillances (actives ou en pause) par statut d'abonnement. */
 export const MONITOR_LIMITS: Record<SubscriptionStatus, number> = {
   TRIAL: 1,
-  ACTIVE: 5,
-  EXPIRED: 1,
-  CANCELLED: 1,
+  ACTIVE: Infinity,
+  EXPIRED: 0,
+  CANCELLED: 0,
 };
 
 @Injectable()
@@ -29,7 +35,8 @@ export class UserService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  profile(user: User) {
+  async profile(user: User) {
+    await this.expireUserIfLapsed(user);
     return this.prisma.user.findUniqueOrThrow({
       where: { id: user.id },
       select: {
@@ -131,6 +138,8 @@ export class UserService {
       months = dto.durationMonths;
       expiresAt = new Date();
       expiresAt.setMonth(expiresAt.getMonth() + dto.durationMonths);
+    } else if (status === 'EXPIRED' || status === 'CANCELLED') {
+      expiresAt = new Date();
     }
 
     const updated = await this.prisma.user.update({
@@ -149,11 +158,9 @@ export class UserService {
       },
     });
 
-    // Moniteurs : résiliation/expiration → ne garde qu'une surveillance
-    // active ; réabonnement → réactive tout. L'admin est exempté.
     if (user.role !== 'ADMIN') {
       if (status === 'EXPIRED' || status === 'CANCELLED') {
-        await this.keepOneActiveMonitor(id);
+        await this.pauseAllMonitors(id);
       } else if (status === 'ACTIVE') {
         await this.prisma.userMonitor.updateMany({
           where: { userId: id },
@@ -169,23 +176,26 @@ export class UserService {
     return updated;
   }
 
-  /**
-   * Ne garde qu'un seul moniteur actif pour l'utilisateur (le plus ancien) ;
-   * les autres sont mis en pause (isActive: false), jamais supprimés.
-   */
-  private async keepOneActiveMonitor(userId: string) {
-    const monitors = await this.prisma.userMonitor.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, isActive: true },
-    });
-    const active = monitors.filter((m) => m.isActive);
-    if (active.length <= 1) return;
-    const keepId = active[0].id;
+  private async pauseAllMonitors(userId: string) {
     await this.prisma.userMonitor.updateMany({
-      where: { userId, isActive: true, id: { not: keepId } },
+      where: { userId, isActive: true },
       data: { isActive: false },
     });
+  }
+
+  private async expireUserIfLapsed(user: SubscriptionUser & { id: string }) {
+    if (user.role === 'ADMIN') return;
+    if (user.subscriptionStatus !== 'TRIAL' && user.subscriptionStatus !== 'ACTIVE') {
+      return;
+    }
+    if (!isSubscriptionLapsed(user)) return;
+
+    const expiresAt = subscriptionEndsAt(user) ?? new Date();
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { subscriptionStatus: 'EXPIRED', subscriptionExpiresAt: expiresAt },
+    });
+    await this.pauseAllMonitors(user.id);
   }
 
   /** Numéro de téléphone de paiement (paramètre global). */
@@ -267,6 +277,39 @@ export class UserService {
     return { rejected: true, id };
   }
 
+  async adminDeleteUser(id: string, requesterId: string) {
+    if (id === requesterId) {
+      throw new BadRequestException(
+        'Impossible de supprimer votre propre compte.',
+      );
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        monitors: { select: { sourceId: true } },
+      },
+    });
+    if (!user) throw new NotFoundException('Utilisateur introuvable.');
+
+    const sourceIds = [...new Set(user.monitors.map((monitor) => monitor.sourceId))];
+    await this.prisma.user.delete({ where: { id } });
+
+    for (const sourceId of sourceIds) {
+      const remaining = await this.prisma.userMonitor.count({
+        where: { sourceId },
+      });
+      if (remaining === 0) {
+        await this.prisma.source
+          .delete({ where: { id: sourceId } })
+          .catch(() => undefined);
+      }
+    }
+
+    return { deleted: true, id };
+  }
+
   /** Bascule un utilisateur en ADMIN ou USER. */
   async adminUpdateRole(id: string, role: 'ADMIN' | 'USER') {
     const user = await this.prisma.user.findUnique({ where: { id } });
@@ -281,80 +324,44 @@ export class UserService {
       select: { id: true, email: true, role: true },
     });
 
-    // Rétrogradation ADMIN -> USER : réconcilier les surveillances.
     if (wasAdmin && role === 'USER') {
-      const subscribed =
-        user.subscriptionStatus === 'ACTIVE' &&
-        (!user.subscriptionExpiresAt ||
-          user.subscriptionExpiresAt >= new Date());
-
-      if (subscribed) {
-        // Garder les 5 plus anciennes, supprimer le reste.
-        const monitors = await this.prisma.userMonitor.findMany({
-          where: { userId: id },
-          orderBy: { createdAt: 'asc' },
-          select: { id: true, sourceId: true },
-        });
-        const toDelete = monitors.slice(5);
-        for (const monitor of toDelete) {
-          await this.prisma.userMonitor.delete({ where: { id: monitor.id } });
-          const remaining = await this.prisma.userMonitor.count({
-            where: { sourceId: monitor.sourceId },
-          });
-          if (remaining === 0) {
-            await this.prisma.source
-              .delete({ where: { id: monitor.sourceId } })
-              .catch(() => undefined);
-          }
-        }
-      } else {
-        // Appliquer la règle expiré : garder la plus ancienne active, pauser le reste.
-        const monitors = await this.prisma.userMonitor.findMany({
-          where: { userId: id },
-          orderBy: { createdAt: 'asc' },
-          select: { id: true, isActive: true },
-        });
-        const active = monitors.filter((m) => m.isActive);
-        if (active.length > 1) {
-          const keepId = active[0].id;
-          await this.prisma.userMonitor.updateMany({
-            where: { userId: id, isActive: true, id: { not: keepId } },
-            data: { isActive: false },
-          });
-        }
+      const asUser = { ...user, role } as User;
+      const status = effectiveSubscriptionStatus(asUser);
+      if (status === 'EXPIRED' && asUser.subscriptionStatus !== 'EXPIRED') {
+        await this.expireUserIfLapsed(asUser);
+      } else if (status === 'EXPIRED' || status === 'CANCELLED') {
+        await this.pauseAllMonitors(id);
       }
     }
 
     return updated;
   }
 
-  /** Bascule en EXPIRED tous les abonnements ACTIVE arrivés à échéance. */
+  /** Bascule en EXPIRED les essais et abonnements ACTIVE arrivés à échéance. */
   async expireLapsedSubscriptions() {
-    const lapsed = await this.prisma.user.findMany({
+    const candidates = await this.prisma.user.findMany({
       where: {
-        subscriptionStatus: 'ACTIVE',
-        subscriptionExpiresAt: { not: null, lt: new Date() },
+        role: { not: 'ADMIN' },
+        subscriptionStatus: { in: ['TRIAL', 'ACTIVE'] },
       },
-      select: { id: true, role: true },
+      select: {
+        id: true,
+        role: true,
+        subscriptionStatus: true,
+        subscriptionExpiresAt: true,
+        createdAt: true,
+      },
     });
-    if (lapsed.length === 0) return 0;
-
-    await this.prisma.user.updateMany({
-      where: { id: { in: lapsed.map((u) => u.id) } },
-      data: { subscriptionStatus: 'EXPIRED' },
-    });
-
-    // Un seul moniteur actif conserve (sauf admin).
+    const lapsed = candidates.filter((user) => isSubscriptionLapsed(user));
     for (const user of lapsed) {
-      if (user.role === 'ADMIN') continue;
-      await this.keepOneActiveMonitor(user.id);
+      await this.expireUserIfLapsed(user);
     }
     return lapsed.length;
   }
 
   /**
-   * Contrôle automatique horaire : un abonnement ACTIVE arrivé à échéance
-   * passe en EXPIRED sans attendre la visite de l'admin sur la page
+   * Contrôle automatique horaire : un essai ou abonnement ACTIVE arrivé à
+   * échéance passe en EXPIRED sans attendre la visite de l'admin sur la page
    * Abonnements. Même règle que adminSubscriptions().
    */
   @Cron(CronExpression.EVERY_HOUR)

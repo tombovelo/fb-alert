@@ -3,6 +3,7 @@ import { User } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { entityUrlFromPost } from '../common/facebook-url';
 import { decodeNewsCursor, encodeNewsCursor } from '../common/pagination';
+import { subscriptionCutoff } from '../common/subscription';
 import { PrismaService } from '../prisma/prisma.service';
 import { FavoritesService } from '../favorites/favorites.service';
 import { PostsQueryDto } from './dto/posts.query';
@@ -20,12 +21,13 @@ export class PostsService {
     const cursor = query.cursor ? decodeNewsCursor(query.cursor) : null;
     const q = query.q?.trim();
 
-    // Surveillances en pause : date de mise en pause (« dernière modification »
-    // du moniteur). C'est la coupure de News — voir AlertsService.list().
-    const paused = await this.prisma.userMonitor.findMany({
-      where: { userId: user.id, isActive: false },
-      select: { sourceId: true, updatedAt: true },
-    });
+    const cutoff = subscriptionCutoff(user);
+    const paused = cutoff
+      ? []
+      : await this.prisma.userMonitor.findMany({
+          where: { userId: user.id, isActive: false },
+          select: { sourceId: true, updatedAt: true },
+        });
 
     const conditions: Prisma.ProcessedPostWhereInput[] = [
       {
@@ -36,17 +38,18 @@ export class PostsService {
             : { type: { notIn: ['MARKETPLACE', 'FEED'] } }),
         },
       },
-      // Visibilité : surveillance active → tous les posts du groupe ;
-      // surveillance en pause → uniquement ceux reçus avant la mise en pause.
-      {
-        OR: [
-          { source: { monitors: { some: { userId: user.id, isActive: true } } } },
-          ...paused.map((monitor) => ({
-            sourceId: monitor.sourceId,
-            createdAt: { lte: monitor.updatedAt },
-          })),
-        ],
-      },
+      cutoff
+        ? { source: { monitors: { some: { userId: user.id } } } }
+        : {
+            OR: [
+              { source: { monitors: { some: { userId: user.id, isActive: true } } } },
+              ...paused.map((monitor) => ({
+                sourceId: monitor.sourceId,
+                createdAt: { lte: monitor.updatedAt },
+              })),
+            ],
+          },
+      ...(cutoff ? [{ createdAt: { lte: cutoff } }] : []),
       // Publications « complètes » : auteur, texte et date de publication présents.
       { author: { not: null } },
       { publishedAt: { not: null } },

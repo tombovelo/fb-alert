@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { detectPhone } from '../analyzer/ai.service';
 import { entityUrlFromPost } from '../common/facebook-url';
 import { decodeAlertCursor, encodeAlertCursor } from '../common/pagination';
+import { subscriptionCutoff } from '../common/subscription';
 import { FavoritesService } from '../favorites/favorites.service';
 import { AlertsQueryDto } from './dto/alerts.query';
 
@@ -51,11 +52,13 @@ export class AlertsService {
     const cursor = query.cursor ? decodeAlertCursor(query.cursor) : null;
     const q = query.q?.trim();
 
-    // Surveillances en pause : date de mise en pause (coupure, comme News).
-    const paused = await this.prisma.userMonitor.findMany({
-      where: { userId: user.id, isActive: false },
-      select: { id: true, updatedAt: true },
-    });
+    const cutoff = subscriptionCutoff(user);
+    const paused = cutoff
+      ? []
+      : await this.prisma.userMonitor.findMany({
+          where: { userId: user.id, isActive: false },
+          select: { id: true, updatedAt: true },
+        });
 
     const search: Prisma.MatchedPostWhereInput | undefined = q
       ? {
@@ -83,17 +86,17 @@ export class AlertsService {
               : {}),
         },
       },
-      // Visibilité : même règle que News — surveillance active → tous les
-      // posts ; surveillance en pause → uniquement ceux d'avant la mise en pause.
-      {
-        OR: [
-          { userMonitor: { isActive: true } },
-          ...paused.map((monitor) => ({
-            userMonitorId: monitor.id,
-            createdAt: { lte: monitor.updatedAt },
-          })),
-        ],
-      },
+      cutoff
+        ? { createdAt: { lte: cutoff } }
+        : {
+            OR: [
+              { userMonitor: { isActive: true } },
+              ...paused.map((monitor) => ({
+                userMonitorId: monitor.id,
+                createdAt: { lte: monitor.updatedAt },
+              })),
+            ],
+          },
       ...(query.from ? [{ createdAt: { gte: new Date(query.from) } }] : []),
       ...(search ? [search] : []),
     ];
@@ -186,6 +189,10 @@ export class AlertsService {
       throw new ForbiddenException(
         "Cette alerte n'appartient pas à cet utilisateur.",
       );
+    }
+    const cutoff = subscriptionCutoff(user);
+    if (cutoff && row.createdAt > cutoff) {
+      throw new NotFoundException('Alerte introuvable.');
     }
     const nameByUrl = await this.resolveEntityNames([row.processedPost.url]);
     const favorited = await this.favorites.favoritedSet(user.id, [row.processedPost.id]);
