@@ -332,6 +332,11 @@ export class UserService {
       } else if (status === 'EXPIRED' || status === 'CANCELLED') {
         await this.pauseAllMonitors(id);
       }
+    } else if (!wasAdmin && role === 'ADMIN') {
+      await this.prisma.userMonitor.updateMany({
+        where: { userId: id },
+        data: { isActive: true },
+      });
     }
 
     return updated;
