@@ -17,6 +17,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { MonitorsService } from './monitors.service';
 import {
   CreateMonitorDto,
+  SetMonitorTemplateDto,
   SuggestSourcesQueryDto,
   UpdateMonitorDto,
 } from './dto/monitors.dto';
@@ -94,6 +95,17 @@ export class MonitorsController {
     return this.monitors.adminUpdateForUser(userId, id, dto);
   }
 
+  @Patch('admin/users/:userId/:id/template')
+  @Roles(Role.ADMIN)
+  @UseGuards(RolesGuard)
+  adminSetTemplateForUser(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetMonitorTemplateDto,
+  ) {
+    return this.monitors.adminSetTemplateForUser(userId, id, dto.isTemplate);
+  }
+
   @Post('admin/users/:userId/:id/reactivate')
   @Roles(Role.ADMIN)
   @UseGuards(RolesGuard)
@@ -124,6 +136,15 @@ export class MonitorsController {
   @Post()
   create(@ApiKeyUser() user: User, @Body() dto: CreateMonitorDto) {
     return this.monitors.create(user, dto);
+  }
+
+  @Patch(':id/template')
+  setTemplate(
+    @ApiKeyUser() user: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetMonitorTemplateDto,
+  ) {
+    return this.monitors.setTemplate(user, id, dto.isTemplate);
   }
 
   @Patch(':id')
