@@ -413,10 +413,38 @@ export class MonitorsService {
     };
   }
 
+  async setTemplate(
+    user: User,
+    id: string,
+    isTemplate: boolean,
+    asAdmin = false,
+  ) {
+    await this.owned(user, id);
+    if (!asAdmin) {
+      await this.refreshSubscription(user);
+      this.guardEditIfLapsed(user, effectiveSubscriptionStatus(user));
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      if (isTemplate) {
+        await tx.userMonitor.updateMany({
+          where: { userId: user.id, isTemplate: true },
+          data: { isTemplate: false },
+        });
+      }
+      await tx.userMonitor.update({
+        where: { id },
+        data: { isTemplate },
+      });
+    });
+
+    return { id, isTemplate };
+  }
+
   /**
-   * Changement d'URL et/ou de type : la surveillance est rattachée à la
-   * (nouvelle) source, créée au besoin. L'ancienne source n'est supprimée
-   * qu'après le ré-rattachement (contrainte de clé étrangère).
+   * Changement d'URL et/ou de type : la surveillance est rattachAce A� la
+   * (nouvelle) source, crAcAce au besoin. L'ancienne source n'est supprimAce
+   * qu'aprA"s le rAc-rattachement (contrainte de clAc ActrangA"re).
    */
   private async retargetSource(
     user: User,
@@ -564,6 +592,20 @@ export class MonitorsService {
     const monitor = await this.prisma.userMonitor.findUnique({ where: { id } });
     if (!monitor || monitor.userId !== userId) throw new NotFoundException('Surveillance introuvable.');
     return this.update(user, id, dto, true);
+  }
+
+  async adminSetTemplateForUser(
+    userId: string,
+    id: string,
+    isTemplate: boolean,
+  ) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('Utilisateur introuvable.');
+    const monitor = await this.prisma.userMonitor.findUnique({ where: { id } });
+    if (!monitor || monitor.userId !== userId) {
+      throw new NotFoundException('Surveillance introuvable.');
+    }
+    return this.setTemplate(user, id, isTemplate, true);
   }
 
   async adminRemoveForUser(userId: string, id: string) {

@@ -99,6 +99,11 @@ export class SuggestSourcesQueryDto {
   offset?: number;
 }
 
+export class SetMonitorTemplateDto {
+  @IsBoolean()
+  isTemplate!: boolean;
+}
+
 export class UpdateMonitorDto {
   @IsOptional()
   @IsUrl({ require_tld: false, require_protocol: true })
