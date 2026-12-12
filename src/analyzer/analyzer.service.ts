@@ -284,13 +284,13 @@ export class AnalyzerService implements OnModuleInit, OnModuleDestroy {
         isPlausiblePrice(analysis.extractedPrice)
           ? analysis.extractedPrice
           : null;
-      analysis.extractedPrice = selectPrice(text) ?? iaPrice;
+      analysis.extractedPrice = selectPrice(text) ?? iaPrice ?? 0;
     } else {
       // Interrupteur IA désactivé : le filtre mots-clés suffit, prix extrait
       // localement, sans résumé ni confiance.
       analysis = {
         isMatch: true,
-        extractedPrice: selectPrice(text),
+        extractedPrice: selectPrice(text) ?? 0,
         summary: null,
         confidence: null,
       };

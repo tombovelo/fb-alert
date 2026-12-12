@@ -105,7 +105,7 @@ export class ScrapingWorkerService implements OnModuleInit, OnModuleDestroy {
           update: {
             rawContent: post.text,
             publishedAt: post.publishedAt,
-            extractedPrice: post.price ?? null,
+            extractedPrice: post.price ?? 0,
             url: post.url,
             author: post.author,
             title: post.title,
@@ -122,7 +122,7 @@ export class ScrapingWorkerService implements OnModuleInit, OnModuleDestroy {
             origin: post.origin,
             rawContent: post.text,
             publishedAt: post.publishedAt,
-            extractedPrice: post.price ?? null,
+            extractedPrice: post.price ?? 0,
           },
         });
         saved += 1;
