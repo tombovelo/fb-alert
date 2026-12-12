@@ -1,6 +1,6 @@
 import { SubscriptionStatus, User } from '@prisma/client';
 
-export const TRIAL_DAYS = 5;
+export const TRIAL_DAYS = 2;
 export const DAY_MS = 86_400_000;
 
 export type SubscriptionUser = Pick<
