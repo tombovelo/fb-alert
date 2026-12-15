@@ -9,6 +9,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { SubscriptionStatus, User } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  DAY_MS,
   effectiveSubscriptionStatus,
   isSubscriptionLapsed,
   subscriptionEndsAt,
@@ -84,14 +85,14 @@ export class UserService {
         role: true,
         subscriptionStatus: true,
         subscriptionExpiresAt: true,
-        subscriptionMonths: true,
+        subscriptionDays: true,
         aiEnabled: true,
         createdAt: true,
         _count: { select: { monitors: true } },
         subscriptionRequest: {
           select: {
             id: true,
-            months: true,
+            days: true,
             paymentReference: true,
             senderPhone: true,
             createdAt: true,
@@ -107,7 +108,7 @@ export class UserService {
       role: row.role,
       subscriptionStatus: row.subscriptionStatus,
       subscriptionExpiresAt: row.subscriptionExpiresAt,
-      subscriptionMonths: row.subscriptionMonths,
+      subscriptionDays: row.subscriptionDays,
       aiEnabled: row.aiEnabled,
       monitorCount: row._count.monitors,
       createdAt: row.createdAt,
@@ -117,8 +118,8 @@ export class UserService {
 
   /**
    * Modifie l'abonnement d'un utilisateur.
-   * - status ACTIVE + durationMonths (champ libre, en mois) → expiration =
-   *   maintenant + N mois.
+   * - status ACTIVE + durationDays (champ libre, en jours) → expiration =
+   *   maintenant + N jours.
    * - status ACTIVE sans durée → sans expiration (illimité jusqu'à action).
    * - TRIAL / EXPIRED / CANCELLED → expiration vidée.
    */
@@ -130,14 +131,13 @@ export class UserService {
 
     const status = dto.subscriptionStatus as SubscriptionStatus;
     let expiresAt: Date | null = null;
-    let months: number | null = null;
-    if (status === 'ACTIVE' && dto.durationMonths != null) {
-      if (dto.durationMonths < 1 || dto.durationMonths > 60) {
-        throw new BadRequestException('La durée doit être entre 1 et 60 mois.');
+    let days: number | null = null;
+    if (status === 'ACTIVE' && dto.durationDays != null) {
+      if (dto.durationDays < 1 || dto.durationDays > 60) {
+        throw new BadRequestException('La durée doit être entre 1 et 60 jours.');
       }
-      months = dto.durationMonths;
-      expiresAt = new Date();
-      expiresAt.setMonth(expiresAt.getMonth() + dto.durationMonths);
+      days = dto.durationDays;
+      expiresAt = new Date(Date.now() + days * DAY_MS);
     } else if (status === 'EXPIRED' || status === 'CANCELLED') {
       expiresAt = new Date();
     }
@@ -147,14 +147,14 @@ export class UserService {
       data: {
         subscriptionStatus: status,
         subscriptionExpiresAt: expiresAt,
-        subscriptionMonths: months,
+        subscriptionDays: days,
       },
       select: {
         id: true,
         email: true,
         subscriptionStatus: true,
         subscriptionExpiresAt: true,
-        subscriptionMonths: true,
+        subscriptionDays: true,
       },
     });
 
@@ -237,7 +237,7 @@ export class UserService {
     }
     const request = await this.prisma.subscriptionRequest.create({
       data: {
-        months: dto.months,
+        days: dto.days,
         paymentReference: dto.paymentReference.trim(),
         senderPhone: dto.senderPhone.trim(),
         userId: user.id,
@@ -245,7 +245,7 @@ export class UserService {
     });
     return {
       id: request.id,
-      months: request.months,
+      days: request.days,
       paymentReference: request.paymentReference,
       senderPhone: request.senderPhone,
       createdAt: request.createdAt,
@@ -258,7 +258,7 @@ export class UserService {
       where: { userId: user.id },
       select: {
         id: true,
-        months: true,
+        days: true,
         paymentReference: true,
         senderPhone: true,
         createdAt: true,

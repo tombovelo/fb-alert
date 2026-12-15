@@ -26,12 +26,12 @@ export class AdminSubscriptionDto {
   @IsIn(['TRIAL', 'ACTIVE', 'EXPIRED', 'CANCELLED'])
   subscriptionStatus!: string;
 
-  /** Durée en mois (champ libre), uniquement avec ACTIVE. */
+  /** Durée en jours (champ libre), uniquement avec ACTIVE. */
   @IsOptional()
   @IsInt()
   @Min(1)
   @Max(60)
-  durationMonths?: number;
+  durationDays?: number;
 }
 
 export class AdminRoleDto {
@@ -50,7 +50,7 @@ export class SubmitRequestDto {
   @IsInt()
   @Min(1)
   @Max(60)
-  months!: number;
+  days!: number;
 
   @IsString()
   @MinLength(1)

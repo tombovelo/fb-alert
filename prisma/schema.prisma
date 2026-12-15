@@ -52,7 +52,7 @@ model User {
   role                  Role               @default(USER)
   subscriptionStatus    SubscriptionStatus @default(TRIAL)
   subscriptionExpiresAt DateTime?
-  subscriptionMonths    Int?
+  subscriptionDays      Int?
   pushToken             String?
   aiEnabled             Boolean            @default(true)
   createdAt             DateTime           @default(now())
@@ -73,7 +73,7 @@ model SubscriptionRequest {
   id               String   @id @default(uuid())
   userId           String   @unique
   user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  months           Int
+  days             Int
   paymentReference String
   senderPhone      String
   createdAt        DateTime @default(now())
