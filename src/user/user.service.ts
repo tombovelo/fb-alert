@@ -133,8 +133,8 @@ export class UserService {
     let expiresAt: Date | null = null;
     let days: number | null = null;
     if (status === 'ACTIVE' && dto.durationDays != null) {
-      if (dto.durationDays < 1 || dto.durationDays > 60) {
-        throw new BadRequestException('La durée doit être entre 1 et 60 jours.');
+      if (dto.durationDays < 1 || dto.durationDays > 365) {
+        throw new BadRequestException('La durée doit être entre 1 et 365 jours.');
       }
       days = dto.durationDays;
       expiresAt = new Date(Date.now() + days * DAY_MS);
