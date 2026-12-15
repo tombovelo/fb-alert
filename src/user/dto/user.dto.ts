@@ -30,7 +30,7 @@ export class AdminSubscriptionDto {
   @IsOptional()
   @IsInt()
   @Min(1)
-  @Max(60)
+  @Max(365)
   durationDays?: number;
 }
 
@@ -49,7 +49,7 @@ export class PaymentPhoneDto {
 export class SubmitRequestDto {
   @IsInt()
   @Min(1)
-  @Max(60)
+  @Max(365)
   days!: number;
 
   @IsString()
