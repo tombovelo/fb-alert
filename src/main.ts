@@ -8,8 +8,15 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
   app.setGlobalPrefix('api');
+  const corsOrigin = process.env.CORS_ORIGIN?.trim();
   app.enableCors({
-    origin: process.env.CORS_ORIGIN?.split(',') ?? '*',
+    origin:
+      !corsOrigin || corsOrigin === '*'
+        ? '*'
+        : corsOrigin
+            .split(',')
+            .map((value) => value.trim())
+            .filter(Boolean),
     allowedHeaders: ['Content-Type', 'X-API-KEY', 'Authorization'],
   });
   app.useGlobalPipes(
