@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { detectPhone } from '../analyzer/ai.service';
 import { entityUrlFromPost } from '../common/facebook-url';
 import { decodeAlertCursor, encodeAlertCursor } from '../common/pagination';
+import type { AlertCursor } from '../common/pagination';
 import { subscriptionCutoff } from '../common/subscription';
 import { FavoritesService } from '../favorites/favorites.service';
 import { AlertsQueryDto } from './dto/alerts.query';
@@ -53,6 +54,11 @@ export class AlertsService {
     const q = query.q?.trim();
 
     const cutoff = subscriptionCutoff(user);
+
+    if (query.unique) {
+      return this.listUnique(user, query, { page, limit, cursor, cutoff, q });
+    }
+
     const paused = cutoff
       ? []
       : await this.prisma.userMonitor.findMany({
@@ -154,17 +160,145 @@ export class AlertsService {
           })
         : null;
 
+    return this.presentList(user, items, hasMore, nextCursor);
+  }
+
+  private async listUnique(
+    user: User,
+    query: AlertsQueryDto,
+    options: {
+      page: number;
+      limit: number;
+      cursor: AlertCursor | null;
+      cutoff: Date | null;
+      q?: string;
+    },
+  ) {
+    const { page, limit, cursor, cutoff, q } = options;
+    const conditions: Prisma.Sql[] = [Prisma.sql`um."userId" = ${user.id}`];
+
+    if (query.monitorId) {
+      conditions.push(Prisma.sql`um.id = ${query.monitorId}`);
+    }
+    if (query.sourceId) {
+      conditions.push(Prisma.sql`um."sourceId" = ${query.sourceId}`);
+    }
+    if (query.sourceType) {
+      if (user.role === 'ADMIN' || query.sourceType !== 'FEED') {
+        conditions.push(Prisma.sql`s.type::text = ${query.sourceType}`);
+      } else {
+        conditions.push(Prisma.sql`s.type::text <> 'FEED'`);
+      }
+    } else if (user.role !== 'ADMIN') {
+      conditions.push(Prisma.sql`s.type::text <> 'FEED'`);
+    }
+    if (cutoff) {
+      conditions.push(Prisma.sql`mp."createdAt" <= ${cutoff}`);
+    } else {
+      conditions.push(
+        Prisma.sql`(um."isActive" = true OR mp."createdAt" <= um."updatedAt")`,
+      );
+    }
+    if (query.from) {
+      conditions.push(Prisma.sql`mp."createdAt" >= ${new Date(query.from)}`);
+    }
+    if (q) {
+      conditions.push(
+        Prisma.sql`(
+          position(lower(${q}) in lower(coalesce(pp."title", ''))) > 0
+          OR position(lower(${q}) in lower(coalesce(pp."aiSummary", ''))) > 0
+          OR position(lower(${q}) in lower(pp."rawContent")) > 0
+        )`,
+      );
+    }
+
+    const whereSql = Prisma.join(conditions, ' AND ');
+    const cursorSql = cursor
+      ? cursor.publishedAt
+        ? Prisma.sql`WHERE (
+            w."publishedAt" < ${cursor.publishedAt}
+            OR (w."publishedAt" = ${cursor.publishedAt} AND w.id < ${cursor.id})
+            OR w."publishedAt" IS NULL
+          )`
+        : Prisma.sql`WHERE (w."publishedAt" IS NULL AND w.id < ${cursor.id})`
+      : Prisma.empty;
+    const offsetSql =
+      !cursor && page > 1
+        ? Prisma.sql`OFFSET ${(page - 1) * limit}`
+        : Prisma.empty;
+
+    const winners = await this.prisma.$queryRaw<
+      { id: string; publishedAt: Date | null }[]
+    >`
+      WITH winners AS (
+        SELECT DISTINCT ON (pp."contentFingerprint")
+          mp.id,
+          pp."publishedAt" AS "publishedAt"
+        FROM "MatchedPost" mp
+        INNER JOIN "ProcessedPost" pp ON pp.id = mp."processedPostId"
+        INNER JOIN "UserMonitor" um ON um.id = mp."userMonitorId"
+        INNER JOIN "Source" s ON s.id = um."sourceId"
+        WHERE ${whereSql}
+        ORDER BY
+          pp."contentFingerprint",
+          pp."publishedAt" DESC NULLS LAST,
+          mp.id DESC
+      )
+      SELECT w.id, w."publishedAt"
+      FROM winners w
+      ${cursorSql}
+      ORDER BY w."publishedAt" DESC NULLS LAST, w.id DESC
+      LIMIT ${limit + 1}
+      ${offsetSql}
+    `;
+
+    const hasMore = winners.length > limit;
+    const pageWinners = hasMore ? winners.slice(0, limit) : winners;
+    const winnerIds = pageWinners.map((winner) => winner.id);
+    const fetched =
+      winnerIds.length > 0
+        ? await this.prisma.matchedPost.findMany({
+            where: { id: { in: winnerIds } },
+            include: {
+              processedPost: true,
+              userMonitor: { include: { source: true } },
+            },
+          })
+        : [];
+    const byId = new Map(fetched.map((row) => [row.id, row] as const));
+    const rows: AlertRow[] = winnerIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+    const last = rows[rows.length - 1];
+    const nextCursor =
+      hasMore && last
+        ? encodeAlertCursor({
+            publishedAt: last.processedPost.publishedAt,
+            id: last.id,
+          })
+        : null;
+
+    return this.presentList(user, rows, hasMore, nextCursor);
+  }
+
+  private async presentList(
+    user: User,
+    rows: AlertRow[],
+    hasMore: boolean,
+    nextCursor: string | null,
+  ) {
     const nameByUrl = await this.resolveEntityNames(
-      items.map((row) => row.processedPost.url),
+      rows.map((row) => row.processedPost.url),
     );
     const favorited = await this.favorites.favoritedSet(
       user.id,
-      items.map((row) => row.processedPost.id),
+      rows.map((row) => row.processedPost.id),
     );
 
     return {
       aiEnabled: user.aiEnabled,
-      items: items.map((row) =>
+      items: rows.map((row) =>
         this.present(
           row,
           nameByUrl.get(entityUrlFromPost(row.processedPost.url) ?? '') ?? null,

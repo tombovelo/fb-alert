@@ -11,6 +11,7 @@ import { AnalyzerService } from '../analyzer/analyzer.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EntityNamesService } from '../names/entity-names.service';
+import { postContentFingerprint } from '../common/post-fingerprint';
 import { ScraperService } from '../scraper/scraper.service';
 import {
   SCRAPING_QUEUE_NAME,
@@ -104,6 +105,7 @@ export class ScrapingWorkerService implements OnModuleInit, OnModuleDestroy {
           where: { facebookPostId: post.facebookPostId },
           update: {
             rawContent: post.text,
+            contentFingerprint: postContentFingerprint(post.text),
             publishedAt: post.publishedAt,
             extractedPrice: post.price ?? 0,
             url: post.url,
@@ -121,6 +123,7 @@ export class ScrapingWorkerService implements OnModuleInit, OnModuleDestroy {
             imageUrl: post.imageUrl,
             origin: post.origin,
             rawContent: post.text,
+            contentFingerprint: postContentFingerprint(post.text),
             publishedAt: post.publishedAt,
             extractedPrice: post.price ?? 0,
           },
