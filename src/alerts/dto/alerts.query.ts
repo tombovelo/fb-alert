@@ -1,6 +1,7 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { SourceType } from '@prisma/client';
 import {
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsInt,
@@ -31,6 +32,16 @@ export class AlertsQueryDto {
   @IsString()
   @MaxLength(200)
   q?: string;
+
+  /** Ne garder que la publication la plus récente par texte identique. */
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === true || value === 'true') return true;
+    if (value === false || value === 'false') return false;
+    return value;
+  })
+  @IsBoolean()
+  unique?: boolean;
 
   @IsOptional()
   @IsDateString()

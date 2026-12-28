@@ -136,6 +136,7 @@ model ProcessedPost {
   imageUrl       String?
   origin         String?
   rawContent     String    @db.Text
+  contentFingerprint String @db.VarChar(64)
   publishedAt    DateTime?
   extractedPrice Float?
   aiSummary      String?   @db.Text
@@ -148,6 +149,7 @@ model ProcessedPost {
   @@index([sourceId, createdAt])
   @@index([createdAt])
   @@index([publishedAt, createdAt])
+  @@index([contentFingerprint])
 }
 
 model Favorite {
